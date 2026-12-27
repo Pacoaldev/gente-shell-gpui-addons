@@ -1,0 +1,1387 @@
+diff --git a/crates/app/src/app/mod.rs b/crates/app/src/app/mod.rs
+index 7e431111..671b1c68 100644
+--- a/crates/app/src/app/mod.rs
++++ b/crates/app/src/app/mod.rs
+@@ -145,7 +145,7 @@ pub fn run(
+         app_update::init(cx);
+         crate::features::hydration::init(cx);
+         crate::features::remote::init(cx);
+-        crate::shared::kisses::init(cx);
++        crate::shared::particles::init(cx);
+         crate::shared::panel_borders::init(cx);
+         crate::features::genui::mode::init(cx);
+         crate::features::session::input_style::init(cx);
+diff --git a/crates/app/src/features/hydration/drops.rs b/crates/app/src/features/hydration/drops.rs
+index 6e04887a..3e7a38c8 100644
+--- a/crates/app/src/features/hydration/drops.rs
++++ b/crates/app/src/features/hydration/drops.rs
+@@ -10,7 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
+ use gpui_kit::prelude::FluentBuilder as _;
+ use gpui_kit::*;
+ 
+-use crate::shared::kisses::{noise, paint_sprite};
++use crate::shared::particles::{noise, paint_sprite};
+ use crate::shared::{language, ui};
+ 
+ /// The whole show, first drop to fade.
+diff --git a/crates/app/src/features/session/mod.rs b/crates/app/src/features/session/mod.rs
+index 2b96ea9d..1be29880 100644
+--- a/crates/app/src/features/session/mod.rs
++++ b/crates/app/src/features/session/mod.rs
+@@ -327,10 +327,11 @@ pub struct SessionView {
+     /// When the composer last took the keyboard: its pulse plays for
+     /// `PULSE` from then (see `composer_shell`), a frame at a time.
+     composer_pulse: Option<std::time::Instant>,
+-    /// Pixel kisses floating up from the caret as you type: when each was
+-    /// blown, where, and its number (for its own drift and size).
+-    kisses: Vec<(std::time::Instant, Point<Pixels>, usize)>,
+-    kisses_blown: usize,
++    /// Particles thrown from the caret as you type (the chosen effect: see
++    /// `shared::particles`): when each left, where from, and its number (for
++    /// its own motion).
++    particles: Vec<(std::time::Instant, Point<Pixels>, usize)>,
++    particles_blown: usize,
+     /// The composer's text length last time, to tell typing from deleting.
+     composer_len: usize,
+     /// The `@` file menu's files and highlight (see `view::path_menu`):
+@@ -527,7 +528,7 @@ impl SessionView {
+                         let edited_len = this.composer.read(cx).value().len();
+                         this.sync_tokens(window, cx);
+                         this.voice_provisional_check(cx);
+-                        this.blow_kiss(edited_len, cx);
++                        this.blow_particles(edited_len, cx);
+                         cx.notify();
+                     }
+                     InputEvent::Focus | InputEvent::Blur => {
+@@ -675,8 +676,8 @@ impl SessionView {
+             voice_writing: false,
+             voice_lent: false,
+             composer_pulse: None,
+-            kisses: Vec::new(),
+-            kisses_blown: 0,
++            particles: Vec::new(),
++            particles_blown: 0,
+             composer_len: 0,
+             path_menu: view::PathMenu::default(),
+             attachments: Vec::new(),
+diff --git a/crates/app/src/features/session/view/composer.rs b/crates/app/src/features/session/view/composer.rs
+index 4eb0c2d2..e284379b 100644
+--- a/crates/app/src/features/session/view/composer.rs
++++ b/crates/app/src/features/session/view/composer.rs
+@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
+ 
+ /// The focus pulse's length.
+ const PULSE: Duration = Duration::from_millis(460);
+-/// A typed kiss's flight, the least time between two, and how many fly.
+-const KISS_LIFE: Duration = Duration::from_millis(900);
+-const KISS_GAP: Duration = Duration::from_millis(90);
+-const KISSES_MAX: usize = 10;
++/// The least time between two particles and how many fly at once; how long
++/// one lives is the effect's own (`particles::life`).
++const PARTICLE_GAP: Duration = Duration::from_millis(90);
++const PARTICLES_MAX: usize = 10;
+ 
+ use gpui_kit::assets::IconName;
+ use gpui_kit::base::A11yDisabledExt as _;
+@@ -26,9 +26,12 @@ use super::session_details::{DetailsText, context_metrics, render_session_detail
+ use super::{COMPOSER_MAX, NARROW, TINY};
+ use crate::features::session::submit::SKILL_TOKEN_ID;
+ use crate::features::session::{CONTEXT, SessionView, Stop};
+-use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
+ use crate::shared::language;
++use crate::shared::particles::{
++    self, HEART, LIPS, SPARK_STAR, noise, paint_dot, paint_sprite, paint_stroke,
++};
+ use crate::shared::ui;
++use gentle_core::composer_particles::{self, ComposerParticles};
+ use gentle_core::input_style::InputStyle;
+ use gentle_core::transcript::format_tokens;
+ 
+@@ -389,27 +392,30 @@ impl SessionView {
+             )
+     }
+ 
+-    /// The text grew (you typed): blow a small kiss from the caret. At most
+-    /// one every `KISS_GAP` and `KISSES_MAX` alive, so it stays a sprinkle.
+-    /// None when Configuration turned them off, or with reduced motion.
++    /// The text grew (you typed): throw one particle from the caret with
++    /// the chosen effect. At most one every `PARTICLE_GAP` and
++    /// `PARTICLES_MAX` alive, so it stays a sprinkle. None when Configuration
++    /// turned them off, or with reduced motion.
+     /// `edited_len` is the length the edit left, before the app rewrote its
+     /// tokens; the length recorded for next time is the one it has now.
+-    pub(in crate::features::session) fn blow_kiss(
++    pub(in crate::features::session) fn blow_particles(
+         &mut self,
+         edited_len: usize,
+         cx: &mut Context<Self>,
+     ) {
+         let typed = edited_len > self.composer_len;
+         self.composer_len = self.composer.read(cx).value().len();
+-        if !typed || !crate::shared::kisses::typing(cx).plays(cx.reduce_motion()) {
++        let style = particles::typing(cx);
++        if !typed || !style.plays(cx.reduce_motion()) {
+             return;
+         }
+-        self.kisses.retain(|(at, _, _)| at.elapsed() < KISS_LIFE);
++        self.particles
++            .retain(|(at, _, _)| at.elapsed() < particles::LONGEST_LIFE);
+         let recent = self
+-            .kisses
++            .particles
+             .last()
+-            .is_some_and(|(at, _, _)| at.elapsed() < KISS_GAP);
+-        if recent || self.kisses.len() >= KISSES_MAX {
++            .is_some_and(|(at, _, _)| at.elapsed() < PARTICLE_GAP);
++        if recent || self.particles.len() >= PARTICLES_MAX {
+             return;
+         }
+         let Some(caret) = self.composer.read(cx).prepaint_caret_geometry() else {
+@@ -417,72 +423,56 @@ impl SessionView {
+         };
+         let bounds = caret.cursor_bounds();
+         let at = point(bounds.origin.x, bounds.origin.y);
+-        self.kisses.push((Instant::now(), at, self.kisses_blown));
+-        self.kisses_blown += 1;
++        self.particles
++            .push((Instant::now(), at, self.particles_blown));
++        self.particles_blown += 1;
+     }
+ 
+-    /// Drop the kisses that landed and end a finished focus pulse; whether
++    /// Drop the particles that landed and end a finished focus pulse; whether
+     /// the pulse still plays (the view then asks for the next frame; the
+-    /// kisses ask for the live layer's).
++    /// particles ask for the live layer's).
+     pub(super) fn composer_animating(&mut self) -> bool {
+-        self.kisses.retain(|(at, _, _)| at.elapsed() < KISS_LIFE);
++        self.particles
++            .retain(|(at, _, _)| at.elapsed() < particles::LONGEST_LIFE);
+         if self.composer_pulse.is_some_and(|at| at.elapsed() >= PULSE) {
+             self.composer_pulse = None;
+         }
+         self.composer_pulse.is_some()
+     }
+ 
+-    /// The kisses in the air: each rises from where it was blown, swaying,
+-    /// pops in small, and fades. Every fourth one is a heart. Painted in
++    /// The particles in the air for the chosen effect: sparks jump and cool,
++    /// lightning bolts crack out and flicker, kisses rise and sway. Painted in
+     /// window coordinates, over the composer, on the live layer: while one
+     /// flies it asks for the layer's next frame, and the conversation is
+     /// reused from its cache.
+-    fn render_kisses(&self) -> Option<Div> {
+-        if self.kisses.is_empty() {
++    fn render_particles(&self, cx: &App) -> Option<Div> {
++        if self.particles.is_empty() {
+             return None;
+         }
+-        let kisses = self.kisses.clone();
++        let style = particles::typing(cx);
++        if style == ComposerParticles::Off {
++            return None;
++        }
++        let in_flight = self.particles.clone();
+         let build = move || {
+-            let kisses = kisses.clone();
++            let in_flight = in_flight.clone();
+             canvas(
+                 |_, _, _| {},
+                 move |_, _, window, _| {
++                    let life = style.life();
+                     let mut flying = false;
+-                    for (born, from, i) in &kisses {
+-                        let age = born.elapsed().as_secs_f32() / KISS_LIFE.as_secs_f32();
++                    for (born, from, i) in &in_flight {
++                        let age = born.elapsed().as_secs_f32() / life;
+                         if age >= 1. {
+                             continue;
+                         }
+                         flying = true;
+-                        let i = *i;
+-                        let travel = 1. - (1. - age).powi(3);
+-                        let rise = 26. + 18. * noise(i, 2);
+-                        let drift = (noise(i, 1) * 2. - 1.) * 12.;
+-                        let sway = (age * 9. + i as f32).sin() * 4.;
+-                        let at = point(
+-                            from.x + px(drift * travel + sway),
+-                            from.y - px(rise * travel),
+-                        );
+-                        let grow = ui::spring((age * 3.).min(1.));
+-                        let dot = (1.1 + 0.4 * noise(i, 3)) * (0.5 + 0.5 * grow);
+-                        let alpha = if age > 0.55 { (1. - age) / 0.45 } else { 1. };
+-                        let heart = i % 4 == 3;
+-                        let (body, line) = if heart {
+-                            (ui::petal(), ui::petal())
+-                        } else {
+-                            (
+-                                hsla(340. / 360., 0.85, 0.62, 1.),
+-                                hsla(340. / 360., 0.70, 0.30, 1.),
+-                            )
+-                        };
+-                        paint_sprite(
+-                            window,
+-                            if heart { &HEART } else { &LIPS },
+-                            at,
+-                            dot,
+-                            body.opacity(alpha),
+-                            line.opacity(alpha),
+-                        );
++                        match style {
++                            ComposerParticles::Sparks => paint_sparks(window, *from, *i, age),
++                            ComposerParticles::Lightning => paint_lightning(window, *from, *i, age),
++                            ComposerParticles::Kisses => paint_kiss(window, *from, *i, age),
++                            ComposerParticles::Off => {}
++                        }
+                     }
+                     // Only the layer's copy paints: the slot's is invisible.
+                     if flying {
+@@ -494,7 +484,7 @@ impl SessionView {
+             .size_0()
+             .into_any_element()
+         };
+-        Some(self.live_slots.slot("kisses", build).absolute().size_0())
++        Some(self.live_slots.slot("particles", build).absolute().size_0())
+     }
+ 
+     /// Play the focus pulse (none with reduced motion): frames are asked
+@@ -954,7 +944,7 @@ impl SessionView {
+                     )
+                     .child(composer),
+             )
+-            .children(self.render_kisses());
++            .children(self.render_particles(cx));
+         (main.into_any_element(), strip)
+     }
+ 
+@@ -1159,3 +1149,106 @@ fn stop_tip(cx: &App) -> SharedString {
+     let stop = language::text(cx, "session.composer.stop");
+     ui::with_action_keys(&stop, &Stop, Some(CONTEXT), cx)
+ }
++
++/// An ember's color at `heat`: white-hot when it leaves the caret, cooling to
++/// orange and then to a dull red.
++fn ember_color(heat: f32, alpha: f32) -> Hsla {
++    let hue = (20. + 26. * heat) / 360.;
++    let saturation = 0.95 - 0.25 * heat;
++    let lightness = 0.48 + 0.42 * heat * heat;
++    hsla(hue, saturation, lightness, alpha)
++}
++
++/// A bolt's blue-white core.
++fn bolt_core(alpha: f32) -> Hsla {
++    hsla(210. / 360., 0.95, 0.82, alpha)
++}
++
++/// The halo around a bolt's core.
++fn bolt_glow(alpha: f32) -> Hsla {
++    hsla(215. / 360., 0.90, 0.55, alpha)
++}
++
++/// A kiss rising from where it was blown, swaying, popping in, and fading.
++/// Every fourth one is a heart.
++fn paint_kiss(window: &mut Window, from: Point<Pixels>, i: usize, age: f32) {
++    let travel = 1. - (1. - age).powi(3);
++    let rise = 26. + 18. * noise(i, 2);
++    let drift = (noise(i, 1) * 2. - 1.) * 12.;
++    let sway = (age * 9. + i as f32).sin() * 4.;
++    let at = point(
++        from.x + px(drift * travel + sway),
++        from.y - px(rise * travel),
++    );
++    let grow = ui::spring((age * 3.).min(1.));
++    let dot = (1.1 + 0.4 * noise(i, 3)) * (0.5 + 0.5 * grow);
++    let alpha = if age > 0.55 { (1. - age) / 0.45 } else { 1. };
++    let heart = i % 4 == 3;
++    let (body, line) = if heart {
++        (ui::petal(), ui::petal())
++    } else {
++        (
++            hsla(340. / 360., 0.85, 0.62, 1.),
++            hsla(340. / 360., 0.70, 0.30, 1.),
++        )
++    };
++    paint_sprite(
++        window,
++        if heart { &HEART } else { &LIPS },
++        at,
++        dot,
++        body.opacity(alpha),
++        line.opacity(alpha),
++    );
++}
++
++/// A burst of sparks jumping out of the caret: a star flare pops as they
++/// leave, the embers fly up and out, gravity drags them back and they cool.
++fn paint_sparks(window: &mut Window, from: Point<Pixels>, i: usize, age: f32) {
++    if let Some((dot, alpha)) = composer_particles::spark_flare(i, age) {
++        let hot = hsla(48. / 360., 1., 0.9, alpha);
++        paint_sprite(window, &SPARK_STAR, from, dot * 1.5, hot, hot);
++    }
++    for ember in composer_particles::spark_embers(i, 4, age) {
++        let at = point(from.x + px(ember.dx), from.y + px(ember.dy));
++        paint_dot(window, at, ember.dot, ember_color(ember.heat, ember.alpha));
++    }
++}
++
++/// A jagged blue bolt cracking out of the caret: it shoots out, flickers, and
++/// is gone; a couple of embers ride along with it.
++fn paint_lightning(window: &mut Window, from: Point<Pixels>, i: usize, age: f32) {
++    let alpha = composer_particles::bolt_alpha(i, age);
++    let reveal = composer_particles::bolt_reveal(age);
++    if alpha > 0. {
++        for stroke in composer_particles::bolt_strokes(i) {
++            let total: f32 = stroke.windows(2).map(|w| segment_len(w[0], w[1])).sum();
++            let mut left = total * reveal;
++            for segment in stroke.windows(2) {
++                if left <= 0. {
++                    break;
++                }
++                let len = segment_len(segment[0], segment[1]);
++                let t = (left / len).min(1.);
++                let tip = (
++                    segment[0].0 + (segment[1].0 - segment[0].0) * t,
++                    segment[0].1 + (segment[1].1 - segment[0].1) * t,
++                );
++                let a = point(from.x + px(segment[0].0), from.y + px(segment[0].1));
++                let b = point(from.x + px(tip.0), from.y + px(tip.1));
++                paint_stroke(window, a, b, 3.2, bolt_glow(alpha * 0.22));
++                paint_stroke(window, a, b, 1.1, bolt_core(alpha));
++                left -= len;
++            }
++        }
++    }
++    for ember in composer_particles::spark_embers(i, 2, age) {
++        let at = point(from.x + px(ember.dx), from.y + px(ember.dy));
++        paint_dot(window, at, ember.dot, ember_color(ember.heat, ember.alpha));
++    }
++}
++
++/// How long one segment of a bolt is, in px.
++fn segment_len(a: (f32, f32), b: (f32, f32)) -> f32 {
++    ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
++}
+diff --git a/crates/app/src/features/session/view_tests.rs b/crates/app/src/features/session/view_tests.rs
+index 7ec4ffbf..7eac1c6e 100644
+--- a/crates/app/src/features/session/view_tests.rs
++++ b/crates/app/src/features/session/view_tests.rs
+@@ -7899,7 +7899,7 @@ impl gpui_kit::Render for Pane {
+ }
+ 
+ /// A pane whose tab has a ready backend and its composer focused, with
+-/// typing kisses on (the default) unless `reduce_motion`.
++/// the typing effect on (the default: sparks) unless `reduce_motion`.
+ #[cfg(unix)]
+ fn typing_pane(
+     cx: &mut TestAppContext,
+@@ -7946,11 +7946,11 @@ fn frames_for(span: std::time::Duration, cx: &mut VisualTestContext) -> usize {
+     asked
+ }
+ 
+-/// Typing blows a kiss from the caret; it flies while it lives (frames are
+-/// asked for) and lands after its 900 ms (none are).
++/// Typing throws a particle from the caret; it flies while it lives (frames
++/// are asked for) and lands after its 900 ms at most (none are).
+ #[cfg(unix)]
+ #[gpui::test]
+-fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
++fn a_typed_particle_flies_from_the_caret_and_lands(cx: &mut TestAppContext) {
+     let (view, cx, backend) = typing_pane(cx, false);
+     let caret = view.read_with(cx, |view, cx| {
+         let caret = view.composer.read(cx).prepaint_caret_geometry();
+@@ -7961,7 +7961,7 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
+     });
+     cx.simulate_keystrokes("a");
+     let blown: Vec<_> = view.read_with(cx, |view, _| {
+-        view.kisses.iter().map(|(_, at, _)| *at).collect()
++        view.particles.iter().map(|(_, at, _)| *at).collect()
+     });
+     assert_eq!(blown, [caret]);
+     assert!(frames_for(std::time::Duration::from_millis(200), cx) > 0);
+@@ -7970,32 +7970,32 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
+     backend.stop(&view, cx);
+ }
+ 
+-/// With reduced motion the composer blows no kiss and asks for no frame
++/// With reduced motion the composer throws no particle and asks for no frame
+ /// beyond the keystroke's own redraw.
+ #[cfg(unix)]
+ #[gpui::test]
+-fn reduced_motion_blows_no_kiss(cx: &mut TestAppContext) {
++fn reduced_motion_blows_no_particle(cx: &mut TestAppContext) {
+     let (view, cx, backend) = typing_pane(cx, true);
+     cx.simulate_keystrokes("a");
+-    assert!(view.read_with(cx, |view, _| view.kisses.is_empty()));
+-    // The keystroke itself may redraw the composer once; a kiss would keep
++    assert!(view.read_with(cx, |view, _| view.particles.is_empty()));
++    // The keystroke itself may redraw the composer once; a particle would keep
+     // asking for frames after that.
+     assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) <= 1);
+     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+     backend.stop(&view, cx);
+ }
+ 
+-/// A kiss's flight redraws only the tab's live layer: the conversation is
+-/// drawn for the keystroke and reused from its cache while the kiss flies.
++/// A particle's flight redraws only the tab's live layer: the conversation
++/// is drawn for the keystroke and reused from its cache while it flies.
+ #[cfg(unix)]
+ #[gpui::test]
+-fn a_typed_kiss_redraws_only_the_live_layer(cx: &mut TestAppContext) {
++fn a_typed_particle_redraws_only_the_live_layer(cx: &mut TestAppContext) {
+     let (view, cx, backend) = typing_pane(cx, false);
+     let renders = || super::view::RENDERS.with(std::cell::Cell::get);
+     cx.simulate_keystrokes("a");
+     // The keystroke draws the tab, and so does the next frame: an edit
+     // leaves it to draw once more, as the text area reports its moved caret
+-    // while it paints (gpui-base's input element), kiss or no kiss.
++    // while it paints (gpui-base's input element), particle or no particle.
+     assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+     cx.run_until_parked();
+     let flying = renders();
+diff --git a/crates/app/src/features/session/view_tests/voice.rs b/crates/app/src/features/session/view_tests/voice.rs
+index 3781b8a5..0b2bff03 100644
+--- a/crates/app/src/features/session/view_tests/voice.rs
++++ b/crates/app/src/features/session/view_tests/voice.rs
+@@ -516,10 +516,10 @@ fn partials_live_inside_the_draft_as_a_provisional_region(cx: &mut TestAppContex
+ }
+ 
+ /// Dictated text is not typing: neither the live partials nor the final
+-/// transcript blow a kiss (each would keep the frame loop busy for its
++/// transcript throw a particle (each would keep the frame loop busy for its
+ /// flight, for the whole dictation), while a keystroke after them does.
+ #[gpui::test]
+-fn dictation_blows_no_kiss(cx: &mut TestAppContext) {
++fn dictation_blows_no_particle(cx: &mut TestAppContext) {
+     let (view, cx) = voice_tab(true, cx);
+     cx.update(|_, cx| cx.set_reduce_motion(false));
+     recording(&view, cx);
+@@ -531,7 +531,7 @@ fn dictation_blows_no_kiss(cx: &mut TestAppContext) {
+     feed(&view, cx, &final_event(5, "hola mundo cruel"));
+     assert_eq!(composer_text(&view, cx), "hola mundo cruel");
+     view.read_with(cx, |view, _| {
+-        assert_eq!(view.kisses_blown, 0, "the app wrote that text");
++        assert_eq!(view.particles_blown, 0, "the app wrote that text");
+     });
+ 
+     caret_to_end(&view, cx);
+@@ -540,14 +540,14 @@ fn dictation_blows_no_kiss(cx: &mut TestAppContext) {
+             .update(cx, |state, cx| state.insert("!", window, cx));
+     });
+     cx.run_until_parked();
+-    view.read_with(cx, |view, _| assert_eq!(view.kisses_blown, 1));
++    view.read_with(cx, |view, _| assert_eq!(view.particles_blown, 1));
+ }
+ 
+ /// A voice write that drops a paste's token makes the composer renumber
+ /// the rest, and `[Pasted text#2]` growing to `[Pasted text #1]` is the
+-/// app's rewrite, not typing: it blows no kiss either.
++/// app's rewrite, not typing: it throws no particle either.
+ #[gpui::test]
+-fn renumbering_after_dictation_blows_no_kiss(cx: &mut TestAppContext) {
++fn renumbering_after_dictation_blows_no_particle(cx: &mut TestAppContext) {
+     let (view, cx) = voice_tab(true, cx);
+     cx.update(|_, cx| cx.set_reduce_motion(false));
+     view.update(cx, |view, _| {
+@@ -567,7 +567,7 @@ fn renumbering_after_dictation_blows_no_kiss(cx: &mut TestAppContext) {
+     feed(&view, cx, &partial_event(4, "hola"));
+     assert_eq!(composer_text(&view, cx), "[Pasted text #1] hola");
+     view.read_with(cx, |view, _| {
+-        assert_eq!(view.kisses_blown, 0, "the app renumbered that token");
++        assert_eq!(view.particles_blown, 0, "the app renumbered that token");
+     });
+ }
+ 
+diff --git a/crates/app/src/features/session/voice.rs b/crates/app/src/features/session/voice.rs
+index 7122b7aa..4f333282 100644
+--- a/crates/app/src/features/session/voice.rs
++++ b/crates/app/src/features/session/voice.rs
+@@ -223,7 +223,7 @@ impl SessionView {
+     /// Voice finished writing the composer. Its Change events arrive after
+     /// this (once the outermost update ends), so the length the composer
+     /// now has is recorded as already seen: the text voice wrote is not
+-    /// typing and blows no kiss (a kiss per partial kept the frame loop
++    /// typing and throws no particle (one per partial kept the frame loop
+     /// busy for the whole dictation).
+     pub(super) fn voice_done_writing(&mut self, cx: &App) {
+         self.voice_writing = false;
+diff --git a/crates/app/src/features/settings/navigation.rs b/crates/app/src/features/settings/navigation.rs
+index 293ea50b..2f293105 100644
+--- a/crates/app/src/features/settings/navigation.rs
++++ b/crates/app/src/features/settings/navigation.rs
+@@ -273,7 +273,7 @@ impl SettingsPage {
+                 "settings-nav-appearance-effects",
+                 "settings.nav.appearance.effects",
+                 "settings.nav.appearance.effects.description",
+-                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles panel borders border outline edge lines oled",
++                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing sparks lightning kisses hearts particles panel borders border outline edge lines oled",
+             ),
+             Self::AppearanceTerminal => (
+                 C::Appearance,
+diff --git a/crates/app/src/features/settings/theme.rs b/crates/app/src/features/settings/theme.rs
+index 9d02454f..e80c9de5 100644
+--- a/crates/app/src/features/settings/theme.rs
++++ b/crates/app/src/features/settings/theme.rs
+@@ -12,11 +12,11 @@ use std::time::Duration;
+ use crate::shared::button::ActionButton;
+ use gentle_core::appearance_preview::Grid;
+ use gentle_core::backdrop_layout::MAX_PARALLAX;
++use gentle_core::composer_particles::ComposerParticles;
+ use gentle_core::input_style::InputStyle;
+ use gentle_core::interface_size;
+ use gentle_core::panel_borders::PanelBorders;
+ use gentle_core::theme_decorations::ThemeDecorations;
+-use gentle_core::typing_kisses::TypingKisses;
+ use gpui_kit::assets::IconName;
+ use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+ use gpui_kit::component::input::{Input, InputEvent, InputState};
+@@ -85,19 +85,23 @@ impl ThemeFilter {
+     }
+ }
+ 
+-/// What each kiss choice is called, as the catalog key of its label.
+-fn kisses_key(choice: TypingKisses) -> &'static str {
++/// What each typing effect is called, as the catalog key of its label.
++fn typing_effect_key(choice: ComposerParticles) -> &'static str {
+     match choice {
+-        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_auto",
+-        TypingKisses::Off => "settings.toggle.off",
++        ComposerParticles::Sparks => "settings.appearance.theme.typing_effect_sparks",
++        ComposerParticles::Lightning => "settings.appearance.theme.typing_effect_lightning",
++        ComposerParticles::Kisses => "settings.appearance.theme.typing_effect_kisses",
++        ComposerParticles::Off => "settings.toggle.off",
+     }
+ }
+ 
+-/// One line next to the kiss choice, as the catalog key of its summary.
+-fn kisses_summary_key(choice: TypingKisses) -> &'static str {
++/// One line next to the typing effect choice, as the catalog key of its summary.
++fn typing_effect_summary_key(choice: ComposerParticles) -> &'static str {
+     match choice {
+-        TypingKisses::Auto => "settings.appearance.theme.typing_kisses_summary_auto",
+-        TypingKisses::Off => "settings.appearance.theme.typing_kisses_summary_off",
++        ComposerParticles::Sparks => "settings.appearance.theme.typing_effect_summary_sparks",
++        ComposerParticles::Lightning => "settings.appearance.theme.typing_effect_summary_lightning",
++        ComposerParticles::Kisses => "settings.appearance.theme.typing_effect_summary_kisses",
++        ComposerParticles::Off => "settings.appearance.theme.typing_effect_summary_off",
+     }
+ }
+ 
+@@ -465,7 +469,7 @@ impl SettingsView {
+ 
+     /// Visual effects: the window's glass (Transparency, Blur and Opacity
+     /// sliders), the theme's decorations and scene motion, motion in the
+-    /// background, typing kisses and the panel edges.
++    /// background, the typing effect and the panel edges.
+     pub(super) fn effects_section(&self, cx: &mut Context<Self>) -> Div {
+         let state = cx.global::<themes::Themes>();
+         let glass = state.glass;
+@@ -605,21 +609,21 @@ impl SettingsView {
+             ),
+         ))
+         .child({
+-            let choice = crate::shared::kisses::typing(cx);
+-            let labels: Vec<String> = TypingKisses::ALL
++            let choice = crate::shared::particles::typing(cx);
++            let labels: Vec<String> = ComposerParticles::ALL
+                 .iter()
+-                .map(|choice| language::text(cx, kisses_key(*choice)))
++                .map(|choice| language::text(cx, typing_effect_key(*choice)))
+                 .collect();
+             setting(
+-                language::text(cx, "settings.appearance.theme.typing_kisses"),
+-                Some(language::text(cx, kisses_summary_key(choice)).into()),
++                language::text(cx, "settings.appearance.theme.typing_effect"),
++                Some(language::text(cx, typing_effect_summary_key(choice)).into()),
+                 ui::segmented(
+-                    "typing-kisses",
+-                    language::text(cx, "settings.appearance.theme.typing_kisses"),
++                    "typing-effect",
++                    language::text(cx, "settings.appearance.theme.typing_effect"),
+                     &labels,
+-                    TypingKisses::ALL.iter().position(|c| *c == choice),
++                    ComposerParticles::ALL.iter().position(|c| *c == choice),
+                     cx.listener(|_, index: &usize, _, cx| {
+-                        crate::shared::kisses::set_typing(TypingKisses::ALL[*index], cx);
++                        crate::shared::particles::set_typing(ComposerParticles::ALL[*index], cx);
+                         cx.notify();
+                     }),
+                 ),
+diff --git a/crates/app/src/features/welcome/finale.rs b/crates/app/src/features/welcome/finale.rs
+index 346348f3..d5aed73a 100644
+--- a/crates/app/src/features/welcome/finale.rs
++++ b/crates/app/src/features/welcome/finale.rs
+@@ -10,7 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
+ use gpui_kit::*;
+ 
+ use crate::shared::banner::{BannerConfig, banner};
+-use crate::shared::kisses::{HEART, LIPS, noise, paint_sprite};
++use crate::shared::particles::{HEART, LIPS, noise, paint_sprite};
+ use crate::shared::ui;
+ 
+ /// From Continue to the app.
+diff --git a/crates/app/src/shared/kisses.rs b/crates/app/src/shared/kisses.rs
+deleted file mode 100644
+index e4348c19..00000000
+--- a/crates/app/src/shared/kisses.rs
++++ /dev/null
+@@ -1,87 +0,0 @@
+-//! Pixel kisses: Gentle Shell's lips and heart sprites, painted dot by dot.
+-//! The welcome finale blows a handful from the rose; the composer blows
+-//! small ones from the caret while you type, unless Configuration turned
+-//! them off (`gentle_core::typing_kisses`).
+-
+-use gentle_core::typing_kisses::{self, TypingKisses};
+-use gpui_kit::*;
+-
+-use crate::shared::themes;
+-
+-struct TypingChoice(TypingKisses);
+-
+-impl Global for TypingChoice {}
+-
+-/// Read the saved choice for the composer's kisses.
+-pub fn init(cx: &mut App) {
+-    let saved = themes::store_path().and_then(|path| themes::read_key(&path, typing_kisses::KEY));
+-    cx.set_global(TypingChoice(TypingKisses::from_json(saved.as_ref())));
+-}
+-
+-/// The composer's kisses as chosen in Configuration.
+-pub fn typing(cx: &App) -> TypingKisses {
+-    cx.try_global::<TypingChoice>()
+-        .map_or_else(TypingKisses::default, |c| c.0)
+-}
+-
+-/// Choose and save whether the composer blows kisses.
+-pub fn set_typing(choice: TypingKisses, cx: &mut App) {
+-    cx.set_global(TypingChoice(choice));
+-    if let Some(path) = themes::store_path()
+-        && let Err(err) = themes::write_key(&path, typing_kisses::KEY, choice.to_json())
+-    {
+-        eprintln!("gentle-shell-gpui: could not save the typing kisses: {err}");
+-    }
+-}
+-
+-/// Pixel lips: `#` the lips, `o` the line between them.
+-pub const LIPS: [&str; 6] = [
+-    "..###.###..",
+-    ".#########.",
+-    "###########",
+-    "#ooooooooo#",
+-    ".#########.",
+-    "..#######..",
+-];
+-/// A pixel heart.
+-pub const HEART: [&str; 6] = [
+-    ".##.##.", "#######", "#######", ".#####.", "..###..", "...#...",
+-];
+-
+-/// A stable pseudo-random value in 0..1 for kiss `i`'s `salt`.
+-pub fn noise(i: usize, salt: u32) -> f32 {
+-    let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+-    x ^= x >> 15;
+-    x = x.wrapping_mul(0x2C1B_3C6D);
+-    x ^= x >> 12;
+-    (x & 0xFFFF) as f32 / 65535.
+-}
+-
+-/// Paint `sprite` centered on `center`, `dot` px per pixel.
+-pub fn paint_sprite(
+-    window: &mut Window,
+-    sprite: &[&str],
+-    center: Point<Pixels>,
+-    dot: f32,
+-    body: Hsla,
+-    line: Hsla,
+-) {
+-    let rows = sprite.len() as f32;
+-    let cols = sprite[0].len() as f32;
+-    let left = center.x - px(cols * dot / 2.);
+-    let top = center.y - px(rows * dot / 2.);
+-    for (y, row) in sprite.iter().enumerate() {
+-        for (x, cell) in row.chars().enumerate() {
+-            let color = match cell {
+-                '#' => body,
+-                'o' => line,
+-                _ => continue,
+-            };
+-            let origin = point(left + px(x as f32 * dot), top + px(y as f32 * dot));
+-            window.paint_quad(fill(
+-                Bounds::new(origin, size(px(dot * 0.9), px(dot * 0.9))),
+-                color,
+-            ));
+-        }
+-    }
+-}
+diff --git a/crates/app/src/shared/mod.rs b/crates/app/src/shared/mod.rs
+index 030d480a..8cc8633e 100644
+--- a/crates/app/src/shared/mod.rs
++++ b/crates/app/src/shared/mod.rs
+@@ -14,11 +14,11 @@ pub mod floating;
+ pub mod gentle_state;
+ pub mod http;
+ pub mod keymap;
+-pub mod kisses;
+ pub mod language;
+ pub mod overlay;
+ pub mod pane;
+ pub mod panel_borders;
++pub mod particles;
+ pub mod qr;
+ pub mod surge;
+ pub mod themes;
+diff --git a/crates/app/src/shared/particles.rs b/crates/app/src/shared/particles.rs
+new file mode 100644
+index 00000000..43ec5a19
+--- /dev/null
++++ b/crates/app/src/shared/particles.rs
+@@ -0,0 +1,128 @@
++//! Pixel particles: the sprites and dots the composer throws from its caret
++//! while you type (sparks, lightning, kisses) and the welcome finale blows
++//! from the rose. Which effect plays is a setting
++//! (`gentle_core::composer_particles`).
++
++use std::time::Duration;
++
++use gentle_core::composer_particles::{self, ComposerParticles};
++use gpui_kit::*;
++
++use crate::shared::themes;
++
++pub use gentle_core::composer_particles::noise;
++
++/// No particle of any effect lives longer than this.
++pub const LONGEST_LIFE: Duration = Duration::from_millis(900);
++
++struct TypingChoice(ComposerParticles);
++
++impl Global for TypingChoice {}
++
++/// Read the saved choice for the composer's typing particles.
++pub fn init(cx: &mut App) {
++    let saved =
++        themes::store_path().and_then(|path| themes::read_key(&path, composer_particles::KEY));
++    cx.set_global(TypingChoice(ComposerParticles::from_json(saved.as_ref())));
++}
++
++/// The composer's typing particles as chosen in Configuration.
++pub fn typing(cx: &App) -> ComposerParticles {
++    cx.try_global::<TypingChoice>()
++        .map_or_else(ComposerParticles::default, |c| c.0)
++}
++
++/// Choose and save what the composer throws as you type.
++pub fn set_typing(choice: ComposerParticles, cx: &mut App) {
++    cx.set_global(TypingChoice(choice));
++    if let Some(path) = themes::store_path()
++        && let Err(err) = themes::write_key(&path, composer_particles::KEY, choice.to_json())
++    {
++        eprintln!("gentle-shell-gpui: could not save the typing effect: {err}");
++    }
++}
++
++/// Pixel lips: `#` the lips, `o` the line between them.
++pub const LIPS: [&str; 6] = [
++    "..###.###..",
++    ".#########.",
++    "###########",
++    "#ooooooooo#",
++    ".#########.",
++    "..#######..",
++];
++/// A pixel heart.
++pub const HEART: [&str; 6] = [
++    ".##.##.", "#######", "#######", ".#####.", "..###..", "...#...",
++];
++/// A four-point flare: the white-hot star that pops at the caret as a burst
++/// of sparks leaves.
++pub const SPARK_STAR: [&str; 7] = [
++    "...#...", "...#...", "..###..", "#######", "..###..", "...#...", "...#...",
++];
++
++/// Paint `sprite` centered on `center`, `dot` px per pixel.
++pub fn paint_sprite(
++    window: &mut Window,
++    sprite: &[&str],
++    center: Point<Pixels>,
++    dot: f32,
++    body: Hsla,
++    line: Hsla,
++) {
++    let rows = sprite.len() as f32;
++    let cols = sprite[0].len() as f32;
++    let left = center.x - px(cols * dot / 2.);
++    let top = center.y - px(rows * dot / 2.);
++    for (y, row) in sprite.iter().enumerate() {
++        for (x, cell) in row.chars().enumerate() {
++            let color = match cell {
++                '#' => body,
++                'o' => line,
++                _ => continue,
++            };
++            let origin = point(left + px(x as f32 * dot), top + px(y as f32 * dot));
++            window.paint_quad(fill(
++                Bounds::new(origin, size(px(dot * 0.9), px(dot * 0.9))),
++                color,
++            ));
++        }
++    }
++}
++
++/// Paint one square dot of `dot` px centered on `center`.
++pub fn paint_dot(window: &mut Window, center: Point<Pixels>, dot: f32, color: Hsla) {
++    window.paint_quad(fill(
++        Bounds::new(
++            point(center.x - px(dot / 2.), center.y - px(dot / 2.)),
++            size(px(dot), px(dot)),
++        ),
++        color,
++    ));
++}
++
++/// Paint the straight line from `a` to `b` as overlapping `width` px dots, so
++/// a jagged bolt reads as one glowing wire.
++pub fn paint_stroke(
++    window: &mut Window,
++    a: Point<Pixels>,
++    b: Point<Pixels>,
++    width: f32,
++    color: Hsla,
++) {
++    let (dx, dy) = (b.x.as_f32() - a.x.as_f32(), b.y.as_f32() - a.y.as_f32());
++    let len = (dx * dx + dy * dy).sqrt();
++    if len <= f32::EPSILON {
++        return;
++    }
++    let steps = (len / (width * 0.5).max(0.6)).ceil().max(1.) as usize;
++    for i in 0..=steps {
++        let t = i as f32 / steps as f32;
++        paint_dot(
++            window,
++            point(a.x + px(dx * t), a.y + px(dy * t)),
++            width,
++            color,
++        );
++    }
++}
+diff --git a/crates/core/locales/en.json b/crates/core/locales/en.json
+index 51902f5f..4dcc9dc1 100644
+--- a/crates/core/locales/en.json
++++ b/crates/core/locales/en.json
+@@ -175,10 +175,14 @@
+   "settings.appearance.theme.animate_unfocused_hint": "Keep scenes and Agent UI motion running while the app isn't in front. Uses more battery.",
+   "settings.appearance.theme.animate_working": "Animate while you work",
+   "settings.appearance.theme.animate_working_hint": "Turn it off to hold the scene still while you type or the agent works; it moves again a few seconds later. Uses less CPU.",
+-  "settings.appearance.theme.typing_kisses": "Typing kisses",
+-  "settings.appearance.theme.typing_kisses_auto": "Auto",
+-  "settings.appearance.theme.typing_kisses_summary_auto": "Kisses float up as you type, unless the system reduces motion.",
+-  "settings.appearance.theme.typing_kisses_summary_off": "No kisses while typing.",
++  "settings.appearance.theme.typing_effect": "Typing effect",
++  "settings.appearance.theme.typing_effect_sparks": "Sparks",
++  "settings.appearance.theme.typing_effect_lightning": "Lightning",
++  "settings.appearance.theme.typing_effect_kisses": "Kisses",
++  "settings.appearance.theme.typing_effect_summary_sparks": "Sparks jump from the caret as you type, unless the system reduces motion.",
++  "settings.appearance.theme.typing_effect_summary_lightning": "Lightning bolts crackle from the caret as you type, unless the system reduces motion.",
++  "settings.appearance.theme.typing_effect_summary_kisses": "Kisses float up as you type, unless the system reduces motion.",
++  "settings.appearance.theme.typing_effect_summary_off": "Nothing plays while typing.",
+   "settings.appearance.theme.panel_borders": "Panel borders",
+   "settings.appearance.theme.panel_borders_theme": "Theme",
+   "settings.appearance.theme.panel_borders_neutral": "Neutral",
+diff --git a/crates/core/locales/es.json b/crates/core/locales/es.json
+index feeed741..daa50f43 100644
+--- a/crates/core/locales/es.json
++++ b/crates/core/locales/es.json
+@@ -175,10 +175,14 @@
+   "settings.appearance.theme.animate_unfocused_hint": "Las escenas y el movimiento de la UI del agente siguen aunque la app no esté adelante. Usa más batería.",
+   "settings.appearance.theme.animate_working": "Animar mientras trabajas",
+   "settings.appearance.theme.animate_working_hint": "Apágalo para que la escena se quede quieta mientras escribes o el agente trabaja; vuelve a moverse unos segundos después. Usa menos CPU.",
+-  "settings.appearance.theme.typing_kisses": "Besos al escribir",
+-  "settings.appearance.theme.typing_kisses_auto": "Auto",
+-  "settings.appearance.theme.typing_kisses_summary_auto": "Los besos suben mientras escribes, salvo que el sistema reduzca el movimiento.",
+-  "settings.appearance.theme.typing_kisses_summary_off": "Sin besos al escribir.",
++  "settings.appearance.theme.typing_effect": "Efecto al escribir",
++  "settings.appearance.theme.typing_effect_sparks": "Chispas",
++  "settings.appearance.theme.typing_effect_lightning": "Relámpagos",
++  "settings.appearance.theme.typing_effect_kisses": "Besos",
++  "settings.appearance.theme.typing_effect_summary_sparks": "Las chispas saltan desde el cursor mientras escribes, salvo que el sistema reduzca el movimiento.",
++  "settings.appearance.theme.typing_effect_summary_lightning": "Los relámpagos saltan desde el cursor mientras escribes, salvo que el sistema reduzca el movimiento.",
++  "settings.appearance.theme.typing_effect_summary_kisses": "Los besos suben mientras escribes, salvo que el sistema reduzca el movimiento.",
++  "settings.appearance.theme.typing_effect_summary_off": "No se ve nada al escribir.",
+   "settings.appearance.theme.panel_borders": "Bordes de los paneles",
+   "settings.appearance.theme.panel_borders_theme": "Tema",
+   "settings.appearance.theme.panel_borders_neutral": "Neutral",
+diff --git a/crates/core/src/composer_particles.rs b/crates/core/src/composer_particles.rs
+new file mode 100644
+index 00000000..85386339
+--- /dev/null
++++ b/crates/core/src/composer_particles.rs
+@@ -0,0 +1,326 @@
++//! The particles the composer throws from the caret while you type: which
++//! effect plays, saved as `composerParticles` in the app's `settings.json`,
++//! and the motion each effect follows.
++
++use serde_json::Value;
++
++/// The `composerParticles` key of the app's settings file.
++pub const KEY: &str = "composerParticles";
++/// How long a kiss's flight lasts, in seconds.
++pub const KISS_LIFE: f32 = 0.9;
++/// How long a spark burst lasts, in seconds.
++pub const SPARKS_LIFE: f32 = 0.75;
++/// How long a lightning bolt lasts, in seconds.
++pub const LIGHTNING_LIFE: f32 = 0.34;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub enum ComposerParticles {
++    /// Embers jumping from the caret, cooling as they fall.
++    #[default]
++    Sparks,
++    /// Blue bolts cracking out of the caret.
++    Lightning,
++    /// Kisses and hearts floating up from the caret.
++    Kisses,
++    /// Nothing plays.
++    Off,
++}
++
++impl ComposerParticles {
++    pub const ALL: [ComposerParticles; 4] = [
++        ComposerParticles::Sparks,
++        ComposerParticles::Lightning,
++        ComposerParticles::Kisses,
++        ComposerParticles::Off,
++    ];
++
++    pub fn label(self) -> &'static str {
++        match self {
++            ComposerParticles::Sparks => "Sparks",
++            ComposerParticles::Lightning => "Lightning",
++            ComposerParticles::Kisses => "Kisses",
++            ComposerParticles::Off => "Off",
++        }
++    }
++
++    /// One line for Configuration, next to the choice: what it does.
++    pub fn summary(self) -> &'static str {
++        match self {
++            ComposerParticles::Sparks => {
++                "Sparks jump from the caret as you type, unless the system reduces motion."
++            }
++            ComposerParticles::Lightning => {
++                "Lightning bolts crackle from the caret as you type, unless the system reduces motion."
++            }
++            ComposerParticles::Kisses => {
++                "Kisses float up as you type, unless the system reduces motion."
++            }
++            ComposerParticles::Off => "Nothing plays while typing.",
++        }
++    }
++
++    /// The saved value. `"off"` is Off and the other names are themselves;
++    /// the old `"auto"` and anything unknown mean the default effect, so
++    /// existing settings keep playing.
++    pub fn from_json(value: Option<&Value>) -> Self {
++        match value
++            .and_then(Value::as_str)
++            .map(|text| text.to_ascii_lowercase())
++            .as_deref()
++        {
++            Some("lightning") => ComposerParticles::Lightning,
++            Some("kisses") => ComposerParticles::Kisses,
++            Some("off") => ComposerParticles::Off,
++            _ => ComposerParticles::Sparks,
++        }
++    }
++
++    pub fn to_json(self) -> Value {
++        Value::String(self.label().to_ascii_lowercase())
++    }
++
++    /// Whether a particle flies, given the system's reduce-motion setting.
++    pub fn plays(self, reduce_motion: bool) -> bool {
++        self != ComposerParticles::Off && !reduce_motion
++    }
++
++    /// How long one particle of this effect lives, in seconds.
++    pub fn life(self) -> f32 {
++        match self {
++            ComposerParticles::Sparks => SPARKS_LIFE,
++            ComposerParticles::Lightning => LIGHTNING_LIFE,
++            ComposerParticles::Kisses => KISS_LIFE,
++            ComposerParticles::Off => 0.,
++        }
++    }
++}
++
++/// A stable pseudo-random value in 0..1 for particle `i`'s `salt`.
++pub fn noise(i: usize, salt: u32) -> f32 {
++    let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
++    x ^= x >> 15;
++    x = x.wrapping_mul(0x2C1B_3C6D);
++    x ^= x >> 12;
++    (x & 0xFFFF) as f32 / 65535.
++}
++
++/// Gravity pulling embers back down, in px per second squared.
++const SPARKS_GRAVITY: f32 = 420.;
++/// How far back along its path an ember's trail reaches, in seconds.
++const EMBER_TRAIL: f32 = 0.024;
++/// How many dots make up an ember's trail.
++const TRAIL_STEPS: usize = 3;
++
++/// One dot of an ember or of its trail, relative to the caret (`dy` negative
++/// is up): its size, how bright it is left, and how hot (`1` just left the
++/// caret, `0` cooled).
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Ember {
++    pub dx: f32,
++    pub dy: f32,
++    pub dot: f32,
++    pub alpha: f32,
++    pub heat: f32,
++}
++
++/// The ember dots of burst `seed`, `age` (0..1 of [`SPARKS_LIFE`]) in: `count`
++/// embers, each a short trail behind its head.
++pub fn spark_embers(seed: usize, count: usize, age: f32) -> Vec<Ember> {
++    let life = age.clamp(0., 1.);
++    if life >= 1. {
++        return Vec::new();
++    }
++    let t = life * SPARKS_LIFE;
++    // They hold bright most of the flight and fade at the end.
++    let fade = if life > 0.6 { (1. - life) / 0.4 } else { 1. };
++    let mut out = Vec::with_capacity(count * TRAIL_STEPS);
++    for k in 0..count {
++        let s = seed * 17 + k * 5;
++        // Upward, spread a little either side of straight up.
++        let angle = -std::f32::consts::FRAC_PI_2 + (noise(s, 1) * 2. - 1.) * 1.1;
++        let speed = 80. + 150. * noise(s, 2);
++        let (vx, vy) = (angle.cos() * speed, angle.sin() * speed);
++        let size = 0.8 + 1.5 * noise(s, 3);
++        for step in 0..TRAIL_STEPS {
++            let back = step as f32 * EMBER_TRAIL;
++            if t < back {
++                continue;
++            }
++            let at = t - back;
++            let heat = 1. - (at / SPARKS_LIFE).clamp(0., 1.);
++            let alpha = fade * (1. - step as f32 / TRAIL_STEPS as f32) * (0.4 + 0.6 * heat);
++            out.push(Ember {
++                dx: vx * at,
++                dy: vy * at + 0.5 * SPARKS_GRAVITY * at * at,
++                dot: size * (0.55 + 0.45 * heat),
++                alpha: alpha.clamp(0., 1.),
++                heat,
++            });
++        }
++    }
++    out
++}
++
++/// The flare that pops at the caret as a burst leaves: its sprite dot size
++/// and its alpha, while it lasts (about a fifth of a second).
++pub fn spark_flare(seed: usize, age: f32) -> Option<(f32, f32)> {
++    let t = age.clamp(0., 1.) * SPARKS_LIFE;
++    let life = 0.14 + 0.09 * noise(seed, 7);
++    if t >= life {
++        return None;
++    }
++    let p = t / life;
++    let pop = 1. - (1. - p).powi(3);
++    let dot = (0.5 + 0.6 * noise(seed, 9)) * (0.45 + 0.55 * pop);
++    Some((dot, (1. - p).powf(1.2)))
++}
++
++/// How much of a bolt is drawn `age` (0..1) in: it shoots out fast, then holds.
++pub fn bolt_reveal(age: f32) -> f32 {
++    (age.clamp(0., 1.) / 0.35).min(1.)
++}
++
++/// A bolt's brightness at `age` (0..1): it flickers, then fades out.
++pub fn bolt_alpha(seed: usize, age: f32) -> f32 {
++    let life = age.clamp(0., 1.);
++    if life >= 1. {
++        return 0.;
++    }
++    let fade = if life > 0.45 { (1. - life) / 0.55 } else { 1. };
++    let flicker = 0.55 + 0.45 * noise(seed * 37 + (life * 30.) as usize, 17);
++    (fade * flicker).clamp(0., 1.)
++}
++
++/// The strokes of bolt `seed`: a compact main bolt (a few dozen px) and one
++/// branch leaving its middle, as points relative to the caret (`y` negative
++/// is up).
++pub fn bolt_strokes(seed: usize) -> Vec<Vec<(f32, f32)>> {
++    let base = -std::f32::consts::FRAC_PI_2 + (noise(seed, 11) * 2. - 1.) * 0.55;
++    let mut main = vec![(0., 0.)];
++    let mut at = (0f32, 0f32);
++    for step in 0..5 {
++        let s = seed * 23 + step;
++        // Each joint kinks off the base heading, so the bolt zigzags as it climbs.
++        let angle = base + (noise(s, 12) * 2. - 1.) * 0.85;
++        let len = 5. + 5. * noise(s, 13);
++        at.0 += angle.cos() * len;
++        at.1 += angle.sin() * len;
++        main.push(at);
++    }
++    // A branch leaves the middle joint out to one side.
++    let side = if noise(seed, 14) > 0.5 { 1. } else { -1. };
++    let mut branch = vec![main[3]];
++    let mut from = main[3];
++    for step in 0..3 {
++        let s = seed * 31 + step;
++        let angle = base + side * (0.7 + 0.5 * noise(s, 15));
++        let len = 3. + 3. * noise(s, 16);
++        from.0 += angle.cos() * len;
++        from.1 += angle.sin() * len;
++        branch.push(from);
++    }
++    vec![main, branch]
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++
++    #[test]
++    fn sparks_is_the_default_and_values_round_trip() {
++        assert_eq!(
++            ComposerParticles::from_json(None),
++            ComposerParticles::Sparks
++        );
++        // Legacy "Auto" meant "on"; it now means the default effect.
++        assert_eq!(
++            ComposerParticles::from_json(Some(&json!("auto"))),
++            ComposerParticles::Sparks
++        );
++        assert_eq!(
++            ComposerParticles::from_json(Some(&json!("OFF"))),
++            ComposerParticles::Off
++        );
++        // Unknown or mistyped values keep the default rather than silencing.
++        assert_eq!(
++            ComposerParticles::from_json(Some(&json!(false))),
++            ComposerParticles::Sparks
++        );
++        assert_eq!(
++            ComposerParticles::from_json(Some(&json!("none"))),
++            ComposerParticles::Sparks
++        );
++        for choice in ComposerParticles::ALL {
++            assert_eq!(
++                ComposerParticles::from_json(Some(&choice.to_json())),
++                choice
++            );
++        }
++    }
++
++    #[test]
++    fn each_effect_has_its_own_name() {
++        let names: Vec<&str> = ComposerParticles::ALL.iter().map(|c| c.label()).collect();
++        assert_eq!(names, ["Sparks", "Lightning", "Kisses", "Off"]);
++    }
++
++    #[test]
++    fn reduce_motion_silences_every_effect_and_off_never_plays() {
++        for choice in ComposerParticles::ALL {
++            assert!(!choice.plays(true));
++        }
++        assert!(!ComposerParticles::Off.plays(false));
++        assert!(ComposerParticles::Sparks.plays(false));
++        assert!(ComposerParticles::Lightning.plays(false));
++        assert!(ComposerParticles::Kisses.plays(false));
++    }
++
++    #[test]
++    fn a_spark_burst_jumps_up_and_falls_as_it_cools() {
++        let early = spark_embers(3, 4, 0.1);
++        assert_eq!(early.len(), 4 * 3);
++        assert!(early.iter().all(|e| e.dy < 0.));
++        assert!(early.iter().all(|e| e.heat > 0.8));
++        assert!(early.iter().all(|e| e.alpha > 0. && e.dot > 0.));
++        let late = spark_embers(3, 4, 0.95);
++        assert!(late.iter().all(|e| e.alpha < 0.1));
++        // Gravity wins on slow embers before the flight ends.
++        assert!((0..8).any(|seed| spark_embers(seed, 4, 0.95).iter().any(|e| e.dy > 0.)));
++        assert!(spark_embers(3, 4, 1.).is_empty());
++    }
++
++    #[test]
++    fn a_spark_burst_is_the_same_every_frame_for_the_same_seed() {
++        assert_eq!(spark_embers(7, 4, 0.3), spark_embers(7, 4, 0.3));
++        assert_ne!(spark_embers(7, 4, 0.3), spark_embers(8, 4, 0.3));
++        // The flare pops and is gone long before the embers land.
++        assert!(spark_flare(7, 0.).is_some());
++        assert!(spark_flare(7, 0.5).is_none());
++    }
++
++    #[test]
++    fn a_bolt_is_a_zigzag_with_a_branch_that_reveals_and_fades() {
++        let strokes = bolt_strokes(4);
++        assert_eq!(strokes.len(), 2);
++        assert_eq!(strokes[0][0], (0., 0.));
++        assert!(strokes[1].len() >= 2);
++        assert_eq!(strokes, bolt_strokes(4));
++        // It climbs away from the caret and stays within a few dozen px.
++        let (_, fy) = *strokes[0].last().unwrap();
++        assert!(fy < 0.);
++        // Compact: every point of the bolt stays close to the caret.
++        let far = |(x, y): (f32, f32)| (x * x + y * y).sqrt();
++        assert!(
++            strokes.iter().flatten().all(|p| far(*p) < 50.),
++            "{:?}",
++            strokes
++        );
++        assert_eq!(bolt_reveal(0.), 0.);
++        assert_eq!(bolt_reveal(0.5), 1.);
++        assert_eq!(bolt_reveal(1.), 1.);
++        assert_eq!(bolt_alpha(4, 1.), 0.);
++        assert!(bolt_alpha(4, 0.1) > 0.);
++        assert!(bolt_alpha(4, 0.95) < 0.2);
++    }
++}
+diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs
+index 78333b71..45e7ac49 100644
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -18,6 +18,7 @@ pub mod command_center;
+ pub mod command_key;
+ pub mod command_line;
+ pub mod commands;
++pub mod composer_particles;
+ pub mod composer_rows;
+ pub mod contrast;
+ pub mod crash_report;
+@@ -87,7 +88,6 @@ pub mod todo_view;
+ pub mod tools;
+ pub mod tower;
+ pub mod transcript;
+-pub mod typing_kisses;
+ pub mod usage;
+ pub mod version;
+ pub mod vim_keys;
+diff --git a/crates/core/src/typing_kisses.rs b/crates/core/src/typing_kisses.rs
+deleted file mode 100644
+index 14a9a7d1..00000000
+--- a/crates/core/src/typing_kisses.rs
++++ /dev/null
+@@ -1,86 +0,0 @@
+-//! The kisses the composer blows from the caret while you type: whether they
+-//! play, saved as `composerParticles` in the app's `settings.json`.
+-
+-use serde_json::Value;
+-
+-/// The `composerParticles` key of the app's settings file.
+-pub const KEY: &str = "composerParticles";
+-
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+-pub enum TypingKisses {
+-    /// They play, except while the system asks to reduce motion.
+-    #[default]
+-    Auto,
+-    /// Never.
+-    Off,
+-}
+-
+-impl TypingKisses {
+-    pub const ALL: [TypingKisses; 2] = [TypingKisses::Auto, TypingKisses::Off];
+-
+-    pub fn label(self) -> &'static str {
+-        match self {
+-            TypingKisses::Auto => "Auto",
+-            TypingKisses::Off => "Off",
+-        }
+-    }
+-
+-    /// One line for Configuration, next to the choice: what it does.
+-    pub fn summary(self) -> &'static str {
+-        match self {
+-            TypingKisses::Auto => "Kisses float up as you type, unless the system reduces motion.",
+-            TypingKisses::Off => "No kisses while typing.",
+-        }
+-    }
+-
+-    /// The saved value: `"off"` is Off; anything else, or nothing, is Auto.
+-    pub fn from_json(value: Option<&Value>) -> Self {
+-        match value.and_then(Value::as_str) {
+-            Some(text) if text.eq_ignore_ascii_case("off") => TypingKisses::Off,
+-            _ => TypingKisses::Auto,
+-        }
+-    }
+-
+-    pub fn to_json(self) -> Value {
+-        Value::String(self.label().to_ascii_lowercase())
+-    }
+-
+-    /// Whether a kiss is blown, given the system's reduce-motion setting.
+-    pub fn plays(self, reduce_motion: bool) -> bool {
+-        self == TypingKisses::Auto && !reduce_motion
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    use serde_json::json;
+-
+-    #[test]
+-    fn only_off_turns_them_off_and_it_round_trips() {
+-        assert_eq!(TypingKisses::from_json(None), TypingKisses::Auto);
+-        assert_eq!(
+-            TypingKisses::from_json(Some(&json!("OFF"))),
+-            TypingKisses::Off
+-        );
+-        // Unknown or mistyped values keep the default rather than silencing.
+-        assert_eq!(
+-            TypingKisses::from_json(Some(&json!(false))),
+-            TypingKisses::Auto
+-        );
+-        assert_eq!(
+-            TypingKisses::from_json(Some(&json!("none"))),
+-            TypingKisses::Auto
+-        );
+-        for choice in TypingKisses::ALL {
+-            assert_eq!(TypingKisses::from_json(Some(&choice.to_json())), choice);
+-        }
+-    }
+-
+-    #[test]
+-    fn auto_follows_reduce_motion_and_off_never_plays() {
+-        assert!(TypingKisses::Auto.plays(false));
+-        assert!(!TypingKisses::Auto.plays(true));
+-        assert!(!TypingKisses::Off.plays(false));
+-    }
+-}
+diff --git a/docs/design-system.md b/docs/design-system.md
+index c9135a96..ca1b6f32 100644
+--- a/docs/design-system.md
++++ b/docs/design-system.md
+@@ -418,7 +418,7 @@ Guidelines:
+ 
+ - **One animation per id.** GPUI plays an animation once per `ElementId`. To repeat it, change the id with a counter (`ElementId::NamedInteger("effort-knob".into(), moves)` in `features/session/view/effort.rs`, `NamedInteger("max-surge".into(), run)` in `surge.rs`); to keep it from replaying when something reopens, the id must stay stable.
+ - **Live indicators are slow on purpose.** `pulse`, `spinner`, `shimmer` and `orbit` read one app clock and ask their view for the next frame 33 ms after its last draw instead of at the display's rate, so a frame drawn for another reason (a streamed answer) moves them along instead of adding one. Use them, not `Spinner`/`ShimmerText` or a repeating `with_animation`, for anything that stays on screen while work runs. Clocks that count seconds take `ui::each_second()` (one redraw a second). They hold still with reduced motion.
+-- **An agent's indicators move on its live layer.** A frame re-renders the view it is drawn in and every ancestor, and a cached view that re-renders rebuilds the cached views inside it, so a dot pulsing inside the conversation would rebuild the whole agent pane thirty times a second. `SessionView` places each of its indicators with `live_slots.slot(key, build)` (`shared/overlay.rs`): a still, invisible copy holds its place in the layout (built under `ui::still`, it asks for no frames) and records its bounds and clip; the agent's `LiveLayer`, which whoever draws the agent draws right after it (the workspace pane, the canvas's agent panel), draws the moving indicator there. Its frames redraw the layer and the window root, while the agent's view is reused from cache. The indicator's `build` sets its own text style (the layer doesn't inherit the row's); islands floating over the conversation put in `live_slots.cover()` so nothing shows through them. The composer's typing kisses fly there too: their slot sits by the composer, they paint from the caret in window coordinates and ask for the layer's next frame only while one is in the air. The sidebar's and tabs' running dots are the workspace's own `pulse`s.
++- **An agent's indicators move on its live layer.** A frame re-renders the view it is drawn in and every ancestor, and a cached view that re-renders rebuilds the cached views inside it, so a dot pulsing inside the conversation would rebuild the whole agent pane thirty times a second. `SessionView` places each of its indicators with `live_slots.slot(key, build)` (`shared/overlay.rs`): a still, invisible copy holds its place in the layout (built under `ui::still`, it asks for no frames) and records its bounds and clip; the agent's `LiveLayer`, which whoever draws the agent draws right after it (the workspace pane, the canvas's agent panel), draws the moving indicator there. Its frames redraw the layer and the window root, while the agent's view is reused from cache. The indicator's `build` sets its own text style (the layer doesn't inherit the row's); islands floating over the conversation put in `live_slots.cover()` so nothing shows through them. The composer's typing effect (sparks, lightning or kisses) flies there too: its slot sits by the composer, it paints from the caret in window coordinates and asks for the layer's next frame only while one is in the air. The sidebar's and tabs' running dots are the workspace's own `pulse`s.
+ - **Streams repaint at most 30 times a second.** An agent's events and a terminal's output repaint the window at most every 33 ms (`ui::repaint_stream`): what arrives is applied at once and only the drawing waits, so an exit or a reply a program waits for is never held back; the first piece after a pause shows at once.
+ - **Stagger with `appear_after`**: same base and a constant gap per step (`self.entrance + STEP_GAP * (index + 1)` with `STEP_GAP = 110 ms` in `features/onboarding/sequence.rs`).
+ - **Do not replay on scroll**: the conversation only applies `appear` to a row during `APPEAR_WINDOW` (300 ms) after it was first seen (`features/session/view/transcript_list.rs`).
+diff --git a/docs/features.md b/docs/features.md
+index 633ae823..c8ac1a14 100644
+--- a/docs/features.md
++++ b/docs/features.md
+@@ -750,11 +750,11 @@ Three sliders, 0–100% each, set the glass. **Transparency** (default 60%; 15%
+ 
+ **Gentle Shell updated outside the app** (`gentle-shell upgrade` in a terminal, gentle-ai's installer): new agent tabs start on it, and when the window comes to the front, and every minute while it is there, a notice names the version now installed and offers **Restart tabs** for the open tabs still on the previous one; they resume their conversations, and a tab mid-turn switches when the turn ends. Each installed version is offered once. Agents running in WSL, a VM or a container are asked again at most every 10 minutes.
+ 
+-**Typing kisses** (Configuration › Appearance): Auto, the default, lets the composer blow small pixel kisses and hearts from the caret as you type, none while the system asks to reduce motion; Off stops them for this app only (`composerParticles` in `settings.json`).
++**Typing effect** (Configuration › Appearance): what the composer throws from the caret as you type, none while the system asks to reduce motion. **Sparks** (the default) jump out as cooling embers with a star flare, **Lightning** cracks blue bolts with a couple of embers, **Kisses** float up pixel lips and hearts, and **Off** stops them for this app only. Saved as `composerParticles` in `settings.json`: `sparks`, `lightning`, `kisses` or `off` (the old `auto` plays sparks).
+ 
+ **Panel borders** (Configuration › Appearance): Neutral, the default, outlines panes, sidebars and docks with a thin light line over dark themes (dark over light ones), as in Tern. Theme uses the theme's border color instead, Custom a color you pick beside it, and Off separates them with space only (`panelBorders` and `panelBorderColor` in `settings.json`). A split's focused pane keeps its petal edge either way.
+ 
+-**Miniatures on every Appearance page.** As on Workspace, a visual choice is drawn so you compare it in place: in **Themes** each library theme is a small agent pane in that theme's own colors (its sky, for an animated theme) over its terminal colors, and each background **Fit** shows a picture covering, contained, centered or tiled; in **Visual effects** each **Panel borders** choice shows two panels with the edge it draws; in **Tool placement** each destination is a miniature window with its place lit and the tools placed there (still a drop target). In **Typography** the open font list draws every family in itself beside a short specimen, and each picker starts with a glyph in the family it uses. A click, or Enter after the arrows, applies a tile exactly as the plain control did; a narrower Configuration shows two per row, then today's controls with a note to widen it. Sliders, switches, Interface size, the Reading Desk, Decorations, Scene motion, Typing kisses, the background's Source and Position, each tool's placement buttons and Terminal (read only) keep their controls.
++**Miniatures on every Appearance page.** As on Workspace, a visual choice is drawn so you compare it in place: in **Themes** each library theme is a small agent pane in that theme's own colors (its sky, for an animated theme) over its terminal colors, and each background **Fit** shows a picture covering, contained, centered or tiled; in **Visual effects** each **Panel borders** choice shows two panels with the edge it draws; in **Tool placement** each destination is a miniature window with its place lit and the tools placed there (still a drop target). In **Typography** the open font list draws every family in itself beside a short specimen, and each picker starts with a glyph in the family it uses. A click, or Enter after the arrows, applies a tile exactly as the plain control did; a narrower Configuration shows two per row, then today's controls with a note to widen it. Sliders, switches, Interface size, the Reading Desk, Decorations, Scene motion, Typing effect, the background's Source and Position, each tool's placement buttons and Terminal (read only) keep their controls.
+ 
+ **About** (Configuration › About): the app's version and license, links to this repository and its issues, everyone who has committed to it, from [CREDITS.md](../CREDITS.md) (generated from the git history and built into the app, so no network call), and where the third-party licenses are.
+ 

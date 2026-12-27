@@ -1,0 +1,59 @@
+# gente-shell-gpui-addons
+
+Complementos para [Gentle Shell Desktop](https://github.com/Gentleman-Programming/gentle-shell-gpui): dos efectos de tipeo que sustituyen a los besos que suben desde el cursor del composer.
+
+## Qué añade
+
+| Efecto | Aspecto |
+| --- | --- |
+| **Sparks** (Chispas) | Brasas cortas naranjas y doradas que saltan desde el cursor con estela, blancas al principio y enfriándose, atraídas por la gravedad, más un pequeño destello de estrella de cuatro puntas al salir una ráfaga. |
+| **Lightning** (Relámpagos) | Un rayo azul en zigzag con una rama, núcleo y brillo azul blanco, parpadeando y apagándose rápido, con un par de brasas naranjas a su lado. |
+
+Los besos siguen como tercera opción y `Off` los apaga todos. El efecto se elige en **Configuration › Appearance › Typing effect**.
+
+El complemento es un parche de código fuente, no un tema: los efectos los dibuja la app, así que necesita una compilación que los contenga. No se envía nada a ninguna parte y no se reemplaza ningún archivo de tema.
+
+## Instalar
+
+Requisitos: `git` y Rust ([rustup.rs](https://rustup.rs)). La primera compilación tarda unos 5 minutos.
+
+**Windows (PowerShell)**
+
+```powershell
+git clone https://github.com/Pacoaldev/gente-shell-gpui-addons
+cd gente-shell-gpui-addons
+.\install.ps1
+```
+
+**macOS / Linux**
+
+```bash
+git clone https://github.com/Pacoaldev/gente-shell-gpui-addons
+cd gente-shell-gpui-addons
+./install.sh
+```
+
+El script clona Gentle Shell Desktop en `%LOCALAPPDATA%\gentle-shell-gpui-addons` (Windows) o `~/.local/share/gentle-shell-gpui-addons` (macOS, Linux), aplica `patches/composer-effects.patch` y compila el binario de release. Ejecuta ese binario en lugar de la app instalada: usa los mismos espacios de trabajo, ajustes e inicios de sesión.
+
+Define `GSG_ADDON_DIR` para compilar en otra carpeta, o `GSG_UPSTREAM` para compilar desde otro fork.
+
+## Actualizar
+
+Cada release oficial mueve `main`, así que el parche se aplica a lo que sea `main` hoy; cuando los cambios de upstream chocan con él, el script compila sobre el commit base fijado donde se probó y lo avisa.
+
+**No instales actualizaciones de la app desde Configuration › App.** Una actualización oficial sustituye este binario por otro sin los efectos. Para pasar a una versión más nueva de Gentle Shell, ejecuta el instalador otra vez después de actualizar.
+
+## Cómo funciona
+
+`patches/composer-effects.patch` es un `git diff` normal contra Gentle Shell Desktop:
+
+- `crates/core/src/composer_particles.rs` — los dos efectos como matemática pura de movimiento (`spark_embers`, `spark_flare`, `bolt_strokes`, `bolt_alpha`), con sus tests; sustituye a `typing_kisses.rs`.
+- `crates/app/src/shared/particles.rs` — lee y escribe la elección `composerParticles` en `settings.json`; sustituye a `kisses.rs`.
+- `crates/app/src/features/session/view/composer.rs` — pinta los tres efectos en la capa viva.
+- `crates/app/src/features/settings/` y `crates/core/locales/` — el selector y sus textos en inglés y español.
+
+Si algún día los mantenedores lo quieren dentro de la app, el parche es el cambio completo.
+
+## Licencia
+
+MIT — ver [LICENSE](LICENSE).
