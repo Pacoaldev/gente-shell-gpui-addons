@@ -4,7 +4,7 @@
 set -euo pipefail
 
 UPSTREAM="${GSG_UPSTREAM:-https://github.com/Gentleman-Programming/gentle-shell-gpui.git}"
-BASE_COMMIT="affab9f614cb2b8964b98954574345c5d99adeee"
+BASE_COMMIT="80c96b44ad31f3c68f21fc79307b6d3a9291be9a"
 WORK="${GSG_ADDON_DIR:-$HOME/.local/share/gentle-shell-gpui-addons}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH="$HERE/patches/composer-effects.patch"

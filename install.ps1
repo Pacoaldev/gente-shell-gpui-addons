@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 
 $Upstream    = if ($env:GSG_UPSTREAM) { $env:GSG_UPSTREAM } else { 'https://github.com/Gentleman-Programming/gentle-shell-gpui.git' }
-$BaseCommit  = 'affab9f614cb2b8964b98954574345c5d99adeee'
+$BaseCommit  = '80c96b44ad31f3c68f21fc79307b6d3a9291be9a'
 $Work        = if ($env:GSG_ADDON_DIR) { $env:GSG_ADDON_DIR } else { Join-Path $env:LOCALAPPDATA 'gentle-shell-gpui-addons' }
 $Patch       = Join-Path $PSScriptRoot 'patches\composer-effects.patch'
 

@@ -25,7 +25,7 @@ index 6e04887a..3e7a38c8 100644
  
  /// The whole show, first drop to fade.
 diff --git a/crates/app/src/features/session/mod.rs b/crates/app/src/features/session/mod.rs
-index 2b96ea9d..1be29880 100644
+index 42c6f5b1..6b489fb7 100644
 --- a/crates/app/src/features/session/mod.rs
 +++ b/crates/app/src/features/session/mod.rs
 @@ -327,10 +327,11 @@ pub struct SessionView {
@@ -44,7 +44,7 @@ index 2b96ea9d..1be29880 100644
      /// The composer's text length last time, to tell typing from deleting.
      composer_len: usize,
      /// The `@` file menu's files and highlight (see `view::path_menu`):
-@@ -527,7 +528,7 @@ impl SessionView {
+@@ -530,7 +531,7 @@ impl SessionView {
                          let edited_len = this.composer.read(cx).value().len();
                          this.sync_tokens(window, cx);
                          this.voice_provisional_check(cx);
@@ -53,7 +53,7 @@ index 2b96ea9d..1be29880 100644
                          cx.notify();
                      }
                      InputEvent::Focus | InputEvent::Blur => {
-@@ -675,8 +676,8 @@ impl SessionView {
+@@ -678,8 +679,8 @@ impl SessionView {
              voice_writing: false,
              voice_lent: false,
              composer_pulse: None,
@@ -362,10 +362,10 @@ index 4eb0c2d2..e284379b 100644
 +    ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
 +}
 diff --git a/crates/app/src/features/session/view_tests.rs b/crates/app/src/features/session/view_tests.rs
-index 7ec4ffbf..7eac1c6e 100644
+index 6dabb0a7..422f2ca5 100644
 --- a/crates/app/src/features/session/view_tests.rs
 +++ b/crates/app/src/features/session/view_tests.rs
-@@ -7899,7 +7899,7 @@ impl gpui_kit::Render for Pane {
+@@ -7903,7 +7903,7 @@ impl gpui_kit::Render for Pane {
  }
  
  /// A pane whose tab has a ready backend and its composer focused, with
@@ -374,7 +374,7 @@ index 7ec4ffbf..7eac1c6e 100644
  #[cfg(unix)]
  fn typing_pane(
      cx: &mut TestAppContext,
-@@ -7946,11 +7946,11 @@ fn frames_for(span: std::time::Duration, cx: &mut VisualTestContext) -> usize {
+@@ -7950,11 +7950,11 @@ fn frames_for(span: std::time::Duration, cx: &mut VisualTestContext) -> usize {
      asked
  }
  
@@ -389,7 +389,7 @@ index 7ec4ffbf..7eac1c6e 100644
      let (view, cx, backend) = typing_pane(cx, false);
      let caret = view.read_with(cx, |view, cx| {
          let caret = view.composer.read(cx).prepaint_caret_geometry();
-@@ -7961,7 +7961,7 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
+@@ -7965,7 +7965,7 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
      });
      cx.simulate_keystrokes("a");
      let blown: Vec<_> = view.read_with(cx, |view, _| {
@@ -398,7 +398,7 @@ index 7ec4ffbf..7eac1c6e 100644
      });
      assert_eq!(blown, [caret]);
      assert!(frames_for(std::time::Duration::from_millis(200), cx) > 0);
-@@ -7970,32 +7970,32 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
+@@ -7974,32 +7974,32 @@ fn a_typed_kiss_rises_from_the_caret_and_lands(cx: &mut TestAppContext) {
      backend.stop(&view, cx);
  }
  
@@ -620,6 +620,98 @@ index 346348f3..d5aed73a 100644
  use crate::shared::ui;
  
  /// From Continue to the app.
+diff --git a/crates/app/src/shared/backdrop/mod.rs b/crates/app/src/shared/backdrop/mod.rs
+index 9ec81009..93dc109a 100644
+--- a/crates/app/src/shared/backdrop/mod.rs
++++ b/crates/app/src/shared/backdrop/mod.rs
+@@ -453,6 +453,22 @@ impl Motion {
+     }
+ }
+ 
++/// Whether the window draws a scene's tween cadence itself. It can't on
++/// Windows under gpui 0.3.0 (measured: a 1/60 s timer drew 18 draws a
++/// second, request_animation_frame 126, GPUI's animation scheduler 28–38 at
++/// Fluid and 9 with Smooth's 50 ms timer), so there every motion draws the
++/// scene's own frames.
++const WINDOW_DRAWS_TWEEN: bool = !cfg!(windows);
++/// The tween the window draws for a moving scene, or `None` when it draws
++/// only the scene's own frames.
++fn tween_policy(motion: Motion, active: bool, code: Option<&str>) -> Option<(Duration, Pace)> {
++    if WINDOW_DRAWS_TWEEN {
++        motion.tween(active, code)
++    } else {
++        None
++    }
++}
++
+ struct MotionChoice(Motion);
+ 
+ impl Global for MotionChoice {}
+@@ -975,9 +991,12 @@ fn layer(
+     let reduce = cx.reduce_motion();
+     let moves = |speed| !working && scene_moves(motion, speed, idle, active, unfocused, reduce);
+     let moving = moves(backdrop.speed);
+-    let tween = motion
+-        .tween(active, backdrop.scene.as_ref().map(|s| s.code.as_ref()))
+-        .filter(|_| moving);
++    let tween = tween_policy(
++        motion,
++        active,
++        backdrop.scene.as_ref().map(|s| s.code.as_ref()),
++    )
++    .filter(|_| moving);
+     let tween_every = tween.map(|(every, _)| every);
+     // A GIF plays whenever motion may run, whatever the scene's speed.
+     let lively = moves(1.);
+@@ -2239,7 +2258,8 @@ mod tests {
+     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
+     use super::{
+         Motion, Power, QUIET, STRIDE, UNFOCUSED_KEY, WORKING_KEY, eased, lets_move,
+-        read_animate_unfocused, read_animate_while_working, run_end, scene_moves, work_rest,
++        read_animate_unfocused, read_animate_while_working, run_end, scene_moves, tween_policy,
++        work_rest,
+     };
+     use std::time::{Duration, Instant};
+ 
+@@ -2265,6 +2285,38 @@ mod tests {
+         assert_eq!(run_end(&frame, 5), 6);
+     }
+ 
++    #[test]
++    fn tween_policy_and_motion_tweens() {
++        // Fluid and Smooth move the shapes between keyframes: Fluid draws 60
++        // a second with the scene at 15, Smooth 20 with the scene at 8.
++        let (every, pace) = Motion::Fluid.tween(true, None).unwrap();
++        assert_eq!(every, Duration::from_secs_f64(1. / 60.));
++        assert_eq!(pace.period, Duration::from_secs_f64(1. / 15.));
++        let (every, pace) = Motion::Smooth.tween(true, None).unwrap();
++        assert_eq!(every, Duration::from_millis(50));
++        assert_eq!(pace.period, Duration::from_millis(125));
++        // Calm and Still draw the scene's frames alone, and rain never tweens.
++        assert_eq!(Motion::Calm.tween(true, None), None);
++        assert_eq!(Motion::Still.tween(true, None), None);
++        let rain = super::builtin_scene("heavy-rain-forest");
++        assert_eq!(Motion::Smooth.tween(true, rain), None);
++        // On Windows the window cannot draw a tween cadence, so every motion
++        // draws the scene's own frames; elsewhere it follows Motion::tween.
++        if cfg!(windows) {
++            assert_eq!(tween_policy(Motion::Fluid, true, None), None);
++            assert_eq!(tween_policy(Motion::Smooth, true, None), None);
++        } else {
++            assert_eq!(
++                tween_policy(Motion::Fluid, true, None),
++                Motion::Fluid.tween(true, None)
++            );
++            assert_eq!(
++                tween_policy(Motion::Smooth, true, None),
++                Motion::Smooth.tween(true, None)
++            );
++        }
++    }
++
+     #[test]
+     fn a_window_behind_rests_motion_unless_the_person_keeps_it() {
+         // Off (the default): only a window in front lets motion run.
 diff --git a/crates/app/src/shared/kisses.rs b/crates/app/src/shared/kisses.rs
 deleted file mode 100644
 index e4348c19..00000000
@@ -865,7 +957,7 @@ index 00000000..43ec5a19
 +    }
 +}
 diff --git a/crates/core/locales/en.json b/crates/core/locales/en.json
-index 51902f5f..4dcc9dc1 100644
+index f0a14923..3fe3c9e2 100644
 --- a/crates/core/locales/en.json
 +++ b/crates/core/locales/en.json
 @@ -175,10 +175,14 @@
@@ -888,7 +980,7 @@ index 51902f5f..4dcc9dc1 100644
    "settings.appearance.theme.panel_borders_theme": "Theme",
    "settings.appearance.theme.panel_borders_neutral": "Neutral",
 diff --git a/crates/core/locales/es.json b/crates/core/locales/es.json
-index feeed741..daa50f43 100644
+index 99dd9365..dce24972 100644
 --- a/crates/core/locales/es.json
 +++ b/crates/core/locales/es.json
 @@ -175,10 +175,14 @@
@@ -1355,7 +1447,7 @@ index 14a9a7d1..00000000
 -    }
 -}
 diff --git a/docs/design-system.md b/docs/design-system.md
-index c9135a96..ca1b6f32 100644
+index 425bc0a7..984b12ea 100644
 --- a/docs/design-system.md
 +++ b/docs/design-system.md
 @@ -418,7 +418,7 @@ Guidelines:
@@ -1368,10 +1460,10 @@ index c9135a96..ca1b6f32 100644
  - **Stagger with `appear_after`**: same base and a constant gap per step (`self.entrance + STEP_GAP * (index + 1)` with `STEP_GAP = 110 ms` in `features/onboarding/sequence.rs`).
  - **Do not replay on scroll**: the conversation only applies `appear` to a row during `APPEAR_WINDOW` (300 ms) after it was first seen (`features/session/view/transcript_list.rs`).
 diff --git a/docs/features.md b/docs/features.md
-index 633ae823..c8ac1a14 100644
+index f7301dee..676993d8 100644
 --- a/docs/features.md
 +++ b/docs/features.md
-@@ -750,11 +750,11 @@ Three sliders, 0–100% each, set the glass. **Transparency** (default 60%; 15%
+@@ -754,11 +754,11 @@ Three sliders, 0–100% each, set the glass. **Transparency** (default 60%; 15%
  
  **Gentle Shell updated outside the app** (`gentle-shell upgrade` in a terminal, gentle-ai's installer): new agent tabs start on it, and when the window comes to the front, and every minute while it is there, a notice names the version now installed and offers **Restart tabs** for the open tabs still on the previous one; they resume their conversations, and a tab mid-turn switches when the turn ends. Each installed version is offered once. Agents running in WSL, a VM or a container are asked again at most every 10 minutes.
  
