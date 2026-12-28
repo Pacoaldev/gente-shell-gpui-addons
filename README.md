@@ -4,12 +4,17 @@ Add-ons for [Gentle Shell Desktop](https://github.com/Gentleman-Programming/gent
 
 ![typing effects](https://img.shields.io/badge/gentle%20shell%20desktop-add--on-blue)
 
+![Sparks](assets/sparks.gif)
+![Lightning](assets/lightning.gif)
+
 ## What it adds
 
 | Effect | Look |
 | --- | --- |
 | **Sparks** | Short orange and gold embers that jump from the caret with a streak trail, white-hot at first and cooling, pulled back down by gravity, plus a small four-point star flare when a burst leaves. |
 | **Lightning** | A jagged blue bolt with one branch, blue-white core and glow, flickering and fading fast, with a couple of orange embers riding along. |
+
+The GIFs above and the stills in `assets/` are rendered from the effects' own math by `tools/render_effects.py`: it ports `crates/core/src/composer_particles.rs` and the painting in `composer.rs` (`paint_sparks`, `paint_lightning`), so what you see is what the app draws, frame by frame, over a plain composer. A screenshot cannot catch a bolt that lives 0.34 s.
 
 Kisses stay as a third choice and `Off` turns them all off. You pick the effect in **Configuration › Appearance › Typing effect**.
 
@@ -53,6 +58,7 @@ Every official release moves `main`, so the patch is applied to whatever `main` 
 - `crates/app/src/shared/particles.rs` — reads and writes the `composerParticles` choice in `settings.json`; replaces `kisses.rs`.
 - `crates/app/src/features/session/view/composer.rs` — paints the three effects on the live layer.
 - `crates/app/src/features/settings/` and `crates/core/locales/` — the selector and its English and Spanish labels.
+- `tools/render_effects.py` — regenerates `assets/sparks.gif`, `assets/lightning.gif` and their stills (needs Python and Pillow).
 
 If the maintainers ever want it in the app itself, the patch is the whole change.
 

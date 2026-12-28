@@ -2,12 +2,17 @@
 
 Complementos para [Gentle Shell Desktop](https://github.com/Gentleman-Programming/gentle-shell-gpui): dos efectos de tipeo que sustituyen a los besos que suben desde el cursor del composer.
 
+![Sparks](assets/sparks.gif)
+![Lightning](assets/lightning.gif)
+
 ## Qué añade
 
 | Efecto | Aspecto |
 | --- | --- |
 | **Sparks** (Chispas) | Brasas cortas naranjas y doradas que saltan desde el cursor con estela, blancas al principio y enfriándose, atraídas por la gravedad, más un pequeño destello de estrella de cuatro puntas al salir una ráfaga. |
 | **Lightning** (Relámpagos) | Un rayo azul en zigzag con una rama, núcleo y brillo azul blanco, parpadeando y apagándose rápido, con un par de brasas naranjas a su lado. |
+
+Los GIF de arriba y las imágenes fijas de `assets/` están generados con la matemática de los propios efectos por `tools/render_effects.py`: porta `crates/core/src/composer_particles.rs` y el pintado de `composer.rs` (`paint_sparks`, `paint_lightning`), así que muestran lo que dibuja la app, fotograma a fotograma, sobre un composer liso. Una captura no atrapa un rayo que vive 0,34 s.
 
 Los besos siguen como tercera opción y `Off` los apaga todos. El efecto se elige en **Configuration › Appearance › Typing effect**.
 
@@ -51,6 +56,7 @@ Cada release oficial mueve `main`, así que el parche se aplica a lo que sea `ma
 - `crates/app/src/shared/particles.rs` — lee y escribe la elección `composerParticles` en `settings.json`; sustituye a `kisses.rs`.
 - `crates/app/src/features/session/view/composer.rs` — pinta los tres efectos en la capa viva.
 - `crates/app/src/features/settings/` y `crates/core/locales/` — el selector y sus textos en inglés y español.
+- `tools/render_effects.py` — regenera `assets/sparks.gif`, `assets/lightning.gif` y sus imágenes fijas (necesita Python y Pillow).
 
 Si algún día los mantenedores lo quieren dentro de la app, el parche es el cambio completo.
 
