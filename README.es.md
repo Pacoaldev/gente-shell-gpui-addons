@@ -2,8 +2,8 @@
 
 Complementos para [Gentle Shell Desktop](https://github.com/Gentleman-Programming/gentle-shell-gpui): dos efectos de tipeo que sustituyen a los besos que suben desde el cursor del composer.
 
-![Sparks](assets/sparks.gif)
-![Lightning](assets/lightning.gif)
+![Sparks](assets/sparks.gif?v=2)
+![Lightning](assets/lightning.gif?v=2)
 
 ## Qué añade
 

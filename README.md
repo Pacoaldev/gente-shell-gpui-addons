@@ -4,8 +4,8 @@ Add-ons for [Gentle Shell Desktop](https://github.com/Gentleman-Programming/gent
 
 ![typing effects](https://img.shields.io/badge/gentle%20shell%20desktop-add--on-blue)
 
-![Sparks](assets/sparks.gif)
-![Lightning](assets/lightning.gif)
+![Sparks](assets/sparks.gif?v=2)
+![Lightning](assets/lightning.gif?v=2)
 
 ## What it adds
 
