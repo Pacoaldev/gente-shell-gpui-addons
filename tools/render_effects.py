@@ -331,8 +331,15 @@ def render(effect: str, text: str, label: str, out_dir: Path):
     frames[still_index].save(png_path)
 
     gif_path = out_dir / f"{effect}.gif"
-    paletted = [frames[0].quantize(colors=255, method=Image.MEDIANCUT)]
-    paletted += [f.quantize(palette=paletted[0], dither=Image.NONE) for f in frames[1:]]
+    # The palette must come from frames that actually hold the effect: the
+    # first frame is empty, and a palette built from it turns embers and bolts
+    # grey. Sample the whole clip, then palette every frame from that.
+    sampled = [frames[i] for i in range(0, len(frames), max(1, len(frames) // 12))]
+    montage = Image.new("RGB", (W, H * len(sampled)))
+    for i, frame in enumerate(sampled):
+        montage.paste(frame, (0, i * H))
+    source = montage.quantize(colors=255, method=Image.MEDIANCUT)
+    paletted = [f.quantize(palette=source, dither=Image.NONE) for f in frames]
     paletted[0].save(
         gif_path,
         save_all=True,

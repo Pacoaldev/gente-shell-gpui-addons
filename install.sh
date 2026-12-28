@@ -31,8 +31,21 @@ else
 fi
 
 echo "Building (a few minutes the first time)…"
-cargo build --release -p gentle-shell-gpui
-BIN="$WORK/target/release/gentle-shell-gpui"
+# The shipping profile: LTO and one codegen unit, as in the official release.
+# A plain `--release` build renders theme scenes choppy, and the app needs
+# gentle-shell-server beside it to run its agents.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    cargo --config packaging/windows/cargo-config.toml build --profile dist --locked \
+      -p gentle-shell-gpui -p gentle-shell-server
+    EXT=".exe"
+    ;;
+  *)
+    cargo build --profile dist --locked -p gentle-shell-gpui -p gentle-shell-server
+    EXT=""
+    ;;
+esac
+BIN="$WORK/target/dist/gentle-shell-gpui$EXT"
 [ -f "$BIN" ] || { echo "error: build finished without $BIN" >&2; exit 1; }
 
 echo

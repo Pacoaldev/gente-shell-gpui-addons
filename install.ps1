@@ -34,11 +34,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host 'Building (a few minutes the first time)...'
-cargo build --release -p gentle-shell-gpui
+# The shipping profile: LTO and one codegen unit, as in the official release.
+# A plain `--release` build renders theme scenes choppy, and the app needs
+# gentle-shell-server beside it to run its agents.
+cargo --config packaging/windows/cargo-config.toml build --profile dist --locked `
+    -p gentle-shell-gpui -p gentle-shell-server
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
-$Bin = Join-Path $Work 'target\release\gentle-shell-gpui.exe'
-if (-not (Test-Path $Bin)) { throw "build finished without $Bin" }
+$Bin = Join-Path $Work 'target\dist\gentle-shell-gpui.exe'
+$Server = Join-Path $Work 'target\dist\gentle-shell-server.exe'
+if (-not (Test-Path $Bin))    { throw "build finished without $Bin" }
+if (-not (Test-Path $Server)) { throw "build finished without $Server" }
 
 Write-Host ''
 Write-Host "Done: $Bin"

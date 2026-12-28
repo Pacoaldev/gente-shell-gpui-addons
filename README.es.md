@@ -38,7 +38,9 @@ cd gente-shell-gpui-addons
 ./install.sh
 ```
 
-El script clona Gentle Shell Desktop en `%LOCALAPPDATA%\gentle-shell-gpui-addons` (Windows) o `~/.local/share/gentle-shell-gpui-addons` (macOS, Linux), aplica `patches/composer-effects.patch` y compila el binario de release. Ejecuta ese binario en lugar de la app instalada: usa los mismos espacios de trabajo, ajustes e inicios de sesión.
+El script clona Gentle Shell Desktop en `%LOCALAPPDATA%\gentle-shell-gpui-addons` (Windows) o `~/.local/share/gentle-shell-gpui-addons` (macOS, Linux), aplica `patches/composer-effects.patch` y compila el perfil de distribución (`--profile dist`: LTO, una unidad de compilación, CRT estática en Windows) para la app **y** `gentle-shell-server`, donde la app ejecuta sus agentes y que espera a su lado. La pareja queda en `target/dist/`: ejecuta `gentle-shell-gpui` desde ahí en lugar de la app instalada; usa los mismos espacios de trabajo, ajustes e inicios de sesión.
+
+Compilar con un `cargo build --release` normal no basta: sin LTO las escenas animadas del tema salen a tirones, porque un fotograma no cabe en el presupuesto de 2 ms de la app y la escena se dibuja menos veces.
 
 Define `GSG_ADDON_DIR` para compilar en otra carpeta, o `GSG_UPSTREAM` para compilar desde otro fork.
 

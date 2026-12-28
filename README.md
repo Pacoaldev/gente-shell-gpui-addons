@@ -40,7 +40,9 @@ cd gente-shell-gpui-addons
 ./install.sh
 ```
 
-The script clones Gentle Shell Desktop into `%LOCALAPPDATA%\gentle-shell-gpui-addons` (Windows) or `~/.local/share/gentle-shell-gpui-addons` (macOS, Linux), applies `patches/composer-effects.patch` and builds the release binary. Run that binary instead of the installed app; it uses the same workspaces, settings and sign-ins.
+The script clones Gentle Shell Desktop into `%LOCALAPPDATA%\gentle-shell-gpui-addons` (Windows) or `~/.local/share/gentle-shell-gpui-addons` (macOS, Linux), applies `patches/composer-effects.patch` and builds the shipping profile (`--profile dist`: LTO, one codegen unit, static CRT on Windows) for the app **and** `gentle-shell-server`, which the app runs its agents in and expects beside it. The pair lands in `target/dist/`: run `gentle-shell-gpui` from there instead of the installed app; it uses the same workspaces, settings and sign-ins.
+
+Building with a plain `cargo build --release` is not enough: without LTO the animated theme scenes come out choppy, because a frame misses the app's 2 ms budget and the scene is drawn less often.
 
 Set `GSG_ADDON_DIR` to build somewhere else, or `GSG_UPSTREAM` to build from another fork.
 
